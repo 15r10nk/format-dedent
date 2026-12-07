@@ -1,9 +1,24 @@
 """Add dedent() calls to multiline strings."""
 
 import ast
+import io
+import symtable
 import textwrap
+import tokenize
 
 from .ast_helpers import find_multiline_strings
+
+
+def bound_in_children(table, name):
+    for child in table.get_children():
+        for symbol in child.get_symbols():
+            if symbol.get_name() == name and (
+                symbol.is_assigned() or symbol.is_imported() or symbol.is_parameter()
+            ):
+                return True
+        if bound_in_children(child, name):
+            return True
+    return False
 
 
 def add_dedent(source: str, filename: str = "<string>") -> str:
@@ -21,7 +36,7 @@ def add_dedent(source: str, filename: str = "<string>") -> str:
     Returns:
         The modified source code with dedent() calls added
     """
-    source_lines = source.splitlines(keepends=True)
+    source_lines = io.StringIO(source).readlines()
 
     # Parse the AST
     try:
@@ -49,8 +64,13 @@ def add_dedent(source: str, filename: str = "<string>") -> str:
         return source
 
     dedent_callable = None
-    for import_node in ast.walk(tree):
-        if isinstance(import_node, ast.ImportFrom) and import_node.module == "textwrap":
+    symbols = symtable.symtable(source, filename, "exec")
+    for import_node in tree.body:
+        if (
+            isinstance(import_node, ast.ImportFrom)
+            and import_node.module == "textwrap"
+            and import_node.level == 0
+        ):
             for alias in import_node.names:
                 if alias.name == "dedent":
                     dedent_callable = alias.asname or alias.name
@@ -61,11 +81,25 @@ def add_dedent(source: str, filename: str = "<string>") -> str:
                     dedent_callable = f"{alias.asname or alias.name}.dedent"
                     break
         if dedent_callable is not None:
-            break
+            name = dedent_callable.partition(".")[0]
+            if not symbols.lookup(name).is_assigned() and not bound_in_children(
+                symbols, name
+            ):
+                import_end = import_node.end_lineno
+                break
+            dedent_callable = None
 
     needs_dedent_import = dedent_callable is None
     if needs_dedent_import:
         dedent_callable = "dedent"
+        if any(
+            symbol.get_name() == dedent_callable for symbol in symbols.get_symbols()
+        ):
+            return source
+        if bound_in_children(symbols, dedent_callable):
+            return source
+    else:
+        strings_to_wrap = [node for node in strings_to_wrap if node.lineno > import_end]
 
     # Sort by position (reverse order so we can replace from bottom to top)
     strings_to_wrap = sorted(
@@ -75,10 +109,10 @@ def add_dedent(source: str, filename: str = "<string>") -> str:
     # Pre-calculate cumulative line positions for O(n) lookups instead of O(n²)
     line_positions = [0]
     for line in source_lines:
-        line_positions.append(line_positions[-1] + len(line))
+        line_positions.append(line_positions[-1] + len(line.encode("utf-8")))
 
     # Convert source to list of characters for easier manipulation
-    source_chars = list(source)
+    source_chars = list(source.encode("utf-8"))
 
     # Wrap each string with dedent()
     for node in strings_to_wrap:
@@ -92,20 +126,27 @@ def add_dedent(source: str, filename: str = "<string>") -> str:
         end_pos = line_positions[end_line] + node.end_col_offset
 
         # Get the original string literal
-        original_literal = "".join(source_chars[start_pos:end_pos])
+        original_literal = bytes(source_chars[start_pos:end_pos]).decode("utf-8")
+        if not original_literal.startswith(('"""', "'''")):
+            continue
+        tokens = list(tokenize.generate_tokens(io.StringIO(original_literal).readline))
+        if sum(token.type == tokenize.STRING for token in tokens) != 1:
+            continue
 
         # Wrap with the dedent name provided by the existing imports
         wrapped = f"{dedent_callable}({original_literal})"
 
         # Replace in source
-        source_chars[start_pos:end_pos] = list(wrapped)
+        source_chars[start_pos:end_pos] = wrapped.encode("utf-8")
 
-    result = "".join(source_chars)
+    result = bytes(source_chars).decode("utf-8")
+    if result == source:
+        return source
 
     # Add import if needed
     if needs_dedent_import:
         # Find the right place to add the import (after any docstring, before other code)
-        lines = result.splitlines(keepends=True)
+        lines = io.StringIO(result).readlines()
         insert_pos = 0
 
         # Skip shebang and encoding declarations
@@ -115,21 +156,18 @@ def add_dedent(source: str, filename: str = "<string>") -> str:
             else:
                 break
 
-        # Skip module docstring if present
-        try:
-            tree = ast.parse(result)
-            if (
-                tree.body
-                and isinstance(tree.body[0], ast.Expr)
-                and isinstance(tree.body[0].value, ast.Constant)
-                and isinstance(tree.body[0].value.value, str)
-            ):
-                # There's a module docstring
-                docstring_end_line = tree.body[0].end_lineno
-                assert docstring_end_line is not None
-                insert_pos = docstring_end_line
-        except (SyntaxError, AttributeError):
-            pass
+        for index, statement in enumerate(tree.body):
+            is_docstring = (
+                index == 0 and ast.get_docstring(tree, clean=False) is not None
+            )
+            is_future = (
+                isinstance(statement, ast.ImportFrom)
+                and statement.module == "__future__"
+            )
+            if not (is_docstring or is_future):
+                break
+            assert statement.end_lineno is not None
+            insert_pos = statement.end_lineno
 
         # Insert the import
         import_line = "from textwrap import dedent\n"
@@ -140,4 +178,8 @@ def add_dedent(source: str, filename: str = "<string>") -> str:
 
         result = "".join(lines)
 
+    try:
+        compile(result, filename, "exec")
+    except SyntaxError:
+        return source
     return result

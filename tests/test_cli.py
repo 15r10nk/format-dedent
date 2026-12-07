@@ -9,6 +9,31 @@ from typing import Dict, List, Optional
 
 from inline_snapshot import snapshot
 
+def test_add_dedent_preserves_future_imports_and_unicode():
+    source = (
+        '"""Module documentation."""\n'
+        "from __future__ import annotations\n\n"
+        "def example():\n"
+        '    """Describe the function.\nMore documentation.\n"""\n'
+        '    café = """\\\nHello\nGoodbye\n"""\n'
+        "    return café\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-m", "format_dedent", "--add-dedent"],
+        input=source,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    namespace = {}
+    exec(compile(result, "<formatted>", "exec", dont_inherit=True), namespace)
+    assert namespace["example"]() == "Hello\nGoodbye\n"
+    assert (
+        namespace["example"].__doc__ == "Describe the function.\nMore documentation.\n"
+    )
+    assert "café = dedent(" in result
+
+
 # Common test strings used across multiple tests
 SOURCE = dedent(
     '''    from textwrap import dedent
