@@ -2,6 +2,7 @@
 
 import argparse
 import sys
+import tokenize
 from pathlib import Path
 
 from .add_dedent import add_dedent
@@ -22,7 +23,9 @@ def format_file(
     Returns:
         The formatted source code
     """
-    source = file_path.read_text()
+    with tokenize.open(file_path) as stream:
+        source = stream.read()
+        encoding = stream.encoding
 
     try:
         if add_dedent_mode:
@@ -35,7 +38,7 @@ def format_file(
         sys.exit(1)
 
     if formatted != source and in_place:
-        file_path.write_text(formatted)
+        file_path.write_text(formatted, encoding=encoding)
         print(f"Formatted {file_path}")
 
     return formatted

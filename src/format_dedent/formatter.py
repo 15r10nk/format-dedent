@@ -1,7 +1,9 @@
 """Formatting logic for dedent strings."""
 
 import ast
+import io
 import textwrap
+import tokenize
 from typing import Tuple
 
 from .ast_helpers import find_dedent_strings
@@ -112,7 +114,7 @@ def check_format(
         if orig_dedented != fmt_dedented:
             # Create detailed error message
             error_lines = [
-                f"\nValidation failed for dedent() call #{i+1} at {filename}:{orig_node.lineno}:{orig_node.col_offset}",
+                f"\nValidation failed for dedent() call #{i + 1} at {filename}:{orig_node.lineno}:{orig_node.col_offset}",
                 "\n--- Original string (repr) ---",
                 repr(orig_node.value),
                 "\n--- After dedent(original) ---",
@@ -155,7 +157,7 @@ def format_dedent_strings(source: str, filename: str = "<string>") -> str:
     Returns:
         The formatted source code
     """
-    source_lines = source.splitlines(keepends=True)
+    source_lines = io.StringIO(source).readlines()
 
     # Parse the AST
     try:
@@ -179,10 +181,10 @@ def format_dedent_strings(source: str, filename: str = "<string>") -> str:
     # Pre-calculate cumulative line positions for O(n) lookups instead of O(n²)
     line_positions = [0]
     for line in source_lines:
-        line_positions.append(line_positions[-1] + len(line))
+        line_positions.append(line_positions[-1] + len(line.encode("utf-8")))
 
     # Convert source to list of characters for easier manipulation
-    source_chars = list(source)
+    source_chars = list(source.encode("utf-8"))
 
     # Replace each dedent string
     for node in dedent_strings:
@@ -202,7 +204,7 @@ def format_dedent_strings(source: str, filename: str = "<string>") -> str:
         end_pos = line_positions[end_line] + end_col_offset
 
         # Extract the original string literal (including quotes)
-        original_literal = "".join(source_chars[start_pos:end_pos])
+        original_literal = bytes(source_chars[start_pos:end_pos]).decode("utf-8")
 
         # Determine quote style
         if original_literal.startswith('"""') or original_literal.startswith("'''"):
@@ -213,6 +215,10 @@ def format_dedent_strings(source: str, filename: str = "<string>") -> str:
             quote_len = 1
         else:
             continue  # Skip if we can't determine quote style
+
+        tokens = tokenize.generate_tokens(io.StringIO(f"({original_literal})").readline)
+        if sum(token.type == tokenize.STRING for token in tokens) != 1:
+            continue
 
         # Check if there's a backslash after the opening quotes (line continuation)
         has_backslash = original_literal[quote_len : quote_len + 1] == "\\"
@@ -282,11 +288,18 @@ def format_dedent_strings(source: str, filename: str = "<string>") -> str:
         else:
             formatted_literal = f"{opening}{escaped_content}{quote}"
 
+        try:
+            formatted_value = ast.literal_eval(formatted_literal)
+        except (SyntaxError, ValueError):
+            continue
+        if textwrap.dedent(formatted_value) != textwrap.dedent(original_content):
+            continue
+
         # Replace in source
-        source_chars[start_pos:end_pos] = list(formatted_literal)
+        source_chars[start_pos:end_pos] = formatted_literal.encode("utf-8")
 
     # Convert back to string
-    formatted_source = "".join(source_chars)
+    formatted_source = bytes(source_chars).decode("utf-8")
 
     # Verify that formatting preserves semantics
     success, error_msg = check_format(source, formatted_source, filename)
