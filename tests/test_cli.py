@@ -9,6 +9,7 @@ from typing import Dict, List, Optional
 
 from inline_snapshot import snapshot
 
+
 def test_add_dedent_preserves_future_imports_and_unicode():
     source = (
         '"""Module documentation."""\n'
@@ -32,6 +33,32 @@ def test_add_dedent_preserves_future_imports_and_unicode():
         namespace["example"].__doc__ == "Describe the function.\nMore documentation.\n"
     )
     assert "café = dedent(" in result
+
+
+def test_add_dedent_honors_line_length_and_uses_keyword_argument():
+    line = "1234567890" * 4
+    source = f'def example():\n    return """\\\n{line}\n"""\n'
+    command = [
+        sys.executable,
+        "-m",
+        "format_dedent",
+        "--add-dedent",
+        "--line-length",
+        "44",
+        "--keyword-argument",
+    ]
+    result = subprocess.run(
+        command, input=source, capture_output=True, text=True, check=True
+    ).stdout
+    assert "dedent(text=" in result
+    assert max(map(len, result.splitlines())) <= 44
+    namespace = {}
+    exec(result, namespace)
+    assert namespace["example"]() == line + "\n"
+    second = subprocess.run(
+        command, input=result, capture_output=True, text=True, check=True
+    )
+    assert second.stdout == result
 
 
 # Common test strings used across multiple tests
