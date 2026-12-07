@@ -4,7 +4,7 @@ import ast
 import io
 import textwrap
 import tokenize
-from typing import Tuple
+from typing import Optional, Tuple
 
 from .ast_helpers import find_dedent_strings
 
@@ -146,7 +146,9 @@ def check_format(
     return True, ""
 
 
-def format_dedent_strings(source: str, filename: str = "<string>") -> str:
+def format_dedent_strings(
+    source: str, filename: str = "<string>", *, line_length: Optional[int] = None
+) -> str:
     """
     Format only the literal string arguments of textwrap.dedent() calls.
 
@@ -237,6 +239,15 @@ def format_dedent_strings(source: str, filename: str = "<string>") -> str:
         else:
             # Quote is after other code on the line, use line indentation + 4
             content_indent = first_non_space + 4
+
+        if line_length is not None:
+            content_lines = textwrap.dedent(original_content).split("\n")
+            if not original_content.endswith("\n"):
+                # Keep room for the closing delimiter and a following comma.
+                content_lines[-1] += quote + ","
+            widest = max(map(len, content_lines))
+            content_indent = min(content_indent, max(0, line_length - widest))
+            has_backslash = not original_content.startswith("\n")
 
         # Format the content with proper indentation
         formatted_content = format_string_content(original_content, content_indent)

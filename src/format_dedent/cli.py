@@ -5,12 +5,28 @@ import sys
 import tokenize
 from pathlib import Path
 
-from .add_dedent import add_dedent
+from .add_dedent import add_dedent, use_dedent_keyword
 from .formatter import format_dedent_strings
 
 
+def format_source(source, filename, add_dedent_mode, line_length, keyword_argument):
+    if add_dedent_mode:
+        source = add_dedent(source, filename=filename)
+    formatted = format_dedent_strings(
+        source, filename=filename, line_length=line_length
+    )
+    if keyword_argument:
+        return use_dedent_keyword(formatted, filename)
+    return formatted
+
+
 def format_file(
-    file_path: Path, in_place: bool = False, add_dedent_mode: bool = False
+    file_path: Path,
+    in_place: bool = False,
+    add_dedent_mode: bool = False,
+    *,
+    line_length=None,
+    keyword_argument=False,
 ) -> str:
     """
     Format dedent strings in a file.
@@ -28,10 +44,8 @@ def format_file(
         encoding = stream.encoding
 
     try:
-        if add_dedent_mode:
-            formatted = add_dedent(source, filename=str(file_path))
-        formatted = format_dedent_strings(
-            formatted if add_dedent_mode else source, filename=str(file_path)
+        formatted = format_source(
+            source, str(file_path), add_dedent_mode, line_length, keyword_argument
         )
     except SyntaxError as e:
         print(f"{e}", file=sys.stderr)
@@ -65,6 +79,14 @@ def main():
         action="store_true",
         help="Add dedent() calls to multiline strings where dedent(str) == str",
     )
+    parser.add_argument(
+        "--line-length", type=int, help="Limit indentation on long lines"
+    )
+    parser.add_argument(
+        "--keyword-argument",
+        action="store_true",
+        help="Pass literal strings to textwrap.dedent as text=...",
+    )
 
     args = parser.parse_args()
 
@@ -76,10 +98,12 @@ def main():
 
         source = sys.stdin.read()
         try:
-            if args.add_dedent:
-                formatted = add_dedent(source, filename="<stdin>")
-            formatted = format_dedent_strings(
-                formatted if args.add_dedent else source, filename="<stdin>"
+            formatted = format_source(
+                source,
+                "<stdin>",
+                args.add_dedent,
+                args.line_length,
+                args.keyword_argument,
             )
         except SyntaxError as e:
             print(f"{e}", file=sys.stderr)
@@ -118,6 +142,8 @@ def main():
             file_path,
             in_place=args.write,
             add_dedent_mode=args.add_dedent,
+            line_length=args.line_length,
+            keyword_argument=args.keyword_argument,
         )
 
         if not args.write:

@@ -21,6 +21,71 @@ def bound_in_children(table, name):
     return False
 
 
+def use_dedent_keyword(source: str, filename: str) -> str:
+    """Use the parameter name for literal arguments of imported dedent calls."""
+    tree = ast.parse(source, filename=filename)
+    symbols = symtable.symtable(source, filename, "exec")
+    names = {}
+    for statement in tree.body:
+        if (
+            isinstance(statement, ast.ImportFrom)
+            and statement.module == "textwrap"
+            and statement.level == 0
+        ):
+            names.update(
+                {
+                    (alias.asname or alias.name): statement.end_lineno
+                    for alias in statement.names
+                    if alias.name == "dedent"
+                }
+            )
+        elif isinstance(statement, ast.Import):
+            names.update(
+                {
+                    f"{alias.asname or alias.name}.dedent": statement.end_lineno
+                    for alias in statement.names
+                    if alias.name == "textwrap"
+                }
+            )
+
+    safe_names = {}
+    for callable_name, import_end in names.items():
+        name = callable_name.partition(".")[0]
+        if not symbols.lookup(name).is_assigned() and not bound_in_children(
+            symbols, name
+        ):
+            safe_names[callable_name] = import_end
+    if not safe_names:
+        return source
+
+    line_positions = [0]
+    for line in io.StringIO(source):
+        line_positions.append(line_positions[-1] + len(line.encode("utf-8")))
+    source_bytes = source.encode("utf-8")
+    positions = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or len(node.args) != 1 or node.keywords:
+            continue
+        arg = node.args[0]
+        if not isinstance(arg, ast.Constant) or not isinstance(arg.value, str):
+            continue
+        if arg.lineno == arg.end_lineno:
+            continue
+        import_end = safe_names.get(ast.unparse(node.func))
+        if import_end is None or node.lineno <= import_end:
+            continue
+        position = line_positions[arg.lineno - 1] + arg.col_offset
+        assert node.func.end_lineno is not None
+        assert node.func.end_col_offset is not None
+        call_end = line_positions[node.func.end_lineno - 1] + node.func.end_col_offset
+        if source_bytes[call_end:position].strip() == b"(":
+            positions.append(position)
+    result = bytearray(source_bytes)
+    for position in sorted(positions, reverse=True):
+        result[position:position] = b"text="
+    return result.decode("utf-8")
+
+
 def add_dedent(source: str, filename: str = "<string>") -> str:
     """
     Add dedent() calls to multiline strings where dedent(str) == str.
