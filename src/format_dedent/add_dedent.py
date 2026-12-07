@@ -71,7 +71,15 @@ def use_dedent_keyword(source: str, filename: str) -> str:
             continue
         if arg.lineno == arg.end_lineno:
             continue
-        import_end = safe_names.get(ast.unparse(node.func))
+        if isinstance(node.func, ast.Name):
+            callable_name = node.func.id
+        elif isinstance(node.func, ast.Attribute) and isinstance(
+            node.func.value, ast.Name
+        ):
+            callable_name = f"{node.func.value.id}.{node.func.attr}"
+        else:
+            continue
+        import_end = safe_names.get(callable_name)
         if import_end is None or node.lineno <= import_end:
             continue
         position = line_positions[arg.lineno - 1] + arg.col_offset
