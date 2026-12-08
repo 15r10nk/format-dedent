@@ -60,6 +60,44 @@ def test_add_dedent_honors_line_length_and_uses_keyword_argument():
     )
     assert second.stdout == result
 
+    tightened = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "format_dedent",
+            "--line-length",
+            "40",
+            "--keyword-argument",
+        ],
+        input=result,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert "dedent(text=" in tightened
+    assert max(map(len, tightened.splitlines())) <= 40
+    exec(tightened, namespace)
+    assert namespace["example"]() == line + "\n"
+
+
+def test_add_dedent_counts_escaped_source_width():
+    line = "a" * 29 + r"\folder"
+    source_line = line.replace("\\", "\\\\")
+    source = f'def example():\n    return """\\\n{source_line}\n"""\n'
+    result = subprocess.run(
+        [sys.executable, "-m", "format_dedent", "--add-dedent", "--line-length", "44"],
+        input=source,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert "return dedent(" in result
+    assert " " * 7 + source_line in result.splitlines()
+    assert max(map(len, result.splitlines())) <= 44
+    namespace = {}
+    exec(result, namespace)
+    assert namespace["example"]() == line + "\n"
+
 
 # Common test strings used across multiple tests
 SOURCE = dedent(
