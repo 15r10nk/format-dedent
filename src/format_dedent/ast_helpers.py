@@ -1,7 +1,7 @@
 """AST helper functions for analyzing Python code."""
 
 import ast
-from typing import List
+from typing import List, Optional, Set
 
 
 def find_dedent_strings(tree: ast.AST) -> List[ast.Constant]:
@@ -28,11 +28,16 @@ def find_dedent_strings(tree: ast.AST) -> List[ast.Constant]:
             if node.func.id == "dedent":
                 is_dedent = True
 
-        if is_dedent and len(node.args) > 0:
+        if not is_dedent:
+            continue
+
+        arg: Optional[ast.expr]
+        if node.args:
             arg = node.args[0]
-            # Check if the argument is a literal string (Constant in Python 3.8+)
-            if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
-                dedent_strings.append(arg)
+        else:
+            arg = next((kw.value for kw in node.keywords if kw.arg == "text"), None)
+        if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+            dedent_strings.append(arg)
 
     return dedent_strings
 
@@ -115,7 +120,7 @@ def find_multiline_strings(tree: ast.AST) -> List[ast.Constant]:
     add_parent_info(tree)
     names = {"dedent", "cleandoc"}
     modules = {"textwrap", "inspect"}
-    protected = set()
+    protected: Set[ast.AST] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom) and node.module in {"textwrap", "inspect"}:
             names.update(

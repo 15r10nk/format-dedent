@@ -67,6 +67,33 @@ def format_string_content(content: str, indent_level: int = 0) -> str:
     return "".join(result_lines)
 
 
+def _escape_string_content(content: str, quote: str) -> str:
+    """Escape content for insertion into a Python string literal."""
+    # Escape existing backslashes before introducing any escape sequences.
+    escaped_content = content.replace("\\", "\\\\")
+
+    # Keep tabs and newlines as literal whitespace.
+    escaped_content = escaped_content.replace("\r", "\\r")
+    escaped_content = escaped_content.replace("\f", "\\f")
+    escaped_content = escaped_content.replace("\v", "\\v")
+    escaped_content = escaped_content.replace("\a", "\\a")
+    escaped_content = escaped_content.replace("\b", "\\b")
+
+    # Escape quote sequences specific to the quote style being used
+    if quote == '"""':
+        # In triple double quotes, escape any """ sequences
+        escaped_content = escaped_content.replace('"""', r"\"\"\"")
+    elif quote == "'''":
+        # In triple single quotes, escape any ''' sequences
+        escaped_content = escaped_content.replace("'''", r"\'\'\'")
+    elif quote == '"':
+        escaped_content = escaped_content.replace('"', '\\"')
+    elif quote == "'":
+        escaped_content = escaped_content.replace("'", "\\'")
+
+    return escaped_content
+
+
 def check_format(
     original_code: str, formatted_code: str, filename: str = "<string>"
 ) -> Tuple[bool, str]:
@@ -241,7 +268,10 @@ def format_dedent_strings(
             content_indent = first_non_space + 4
 
         if line_length is not None:
-            content_lines = textwrap.dedent(original_content).split("\n")
+            unindented_content = textwrap.dedent(original_content)
+            content_lines = _escape_string_content(unindented_content, quote).split(
+                "\n"
+            )
             if not original_content.endswith("\n"):
                 # Keep room for the closing delimiter and a following comma.
                 content_lines[-1] += quote + ","
@@ -252,35 +282,7 @@ def format_dedent_strings(
         # Format the content with proper indentation
         formatted_content = format_string_content(original_content, content_indent)
 
-        # Escape the formatted content for the target quote style
-        # We need to escape backslashes first, then special characters, then quotes
-        escaped_content = formatted_content
-
-        # Escape backslashes first (must be first!)
-        escaped_content = escaped_content.replace("\\", "\\\\")
-
-        # Escape special characters that need to be preserved as escape sequences
-        # We need to preserve \r, \f, \v, \a, \b as escape sequences
-        escaped_content = escaped_content.replace("\r", "\\r")
-        escaped_content = escaped_content.replace("\f", "\\f")
-        escaped_content = escaped_content.replace("\v", "\\v")
-        escaped_content = escaped_content.replace("\a", "\\a")
-        escaped_content = escaped_content.replace("\b", "\\b")
-        # Note: \t and \n are handled separately - \t for tabs, \n for newlines
-        # We DON'T escape \n because newlines are actual line breaks in the string literal
-        # We DON'T escape \t because tabs should be preserved as-is
-
-        # Escape quote sequences specific to the quote style being used
-        if quote == '"""':
-            # In triple double quotes, escape any """ sequences
-            escaped_content = escaped_content.replace('"""', r"\"\"\"")
-        elif quote == "'''":
-            # In triple single quotes, escape any ''' sequences
-            escaped_content = escaped_content.replace("'''", r"\'\'\'")
-        elif quote == '"':
-            escaped_content = escaped_content.replace('"', '\\"')
-        elif quote == "'":
-            escaped_content = escaped_content.replace("'", "\\'")
+        escaped_content = _escape_string_content(formatted_content, quote)
 
         # Reconstruct the string literal
         # If there was a backslash after the opening quote, we need to add newline after it

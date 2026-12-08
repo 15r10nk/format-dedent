@@ -172,6 +172,7 @@ def add_dedent(source: str, filename: str = "<string>") -> str:
         if bound_in_children(symbols, dedent_callable):
             return source
     else:
+        assert import_end is not None
         strings_to_wrap = [node for node in strings_to_wrap if node.lineno > import_end]
 
     # Sort by position (reverse order so we can replace from bottom to top)
