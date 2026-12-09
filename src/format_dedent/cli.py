@@ -5,19 +5,17 @@ import sys
 import tokenize
 from pathlib import Path
 
-from .add_dedent import add_dedent, use_dedent_keyword
-from .formatter import format_dedent_strings
+from .formatter import transform_source
 
 
 def format_source(source, filename, add_dedent_mode, line_length, keyword_argument):
-    if add_dedent_mode:
-        source = add_dedent(source, filename=filename)
-    formatted = format_dedent_strings(
-        source, filename=filename, line_length=line_length
+    return transform_source(
+        source,
+        filename,
+        add=add_dedent_mode,
+        line_length=line_length,
+        keyword=keyword_argument,
     )
-    if keyword_argument:
-        return use_dedent_keyword(formatted, filename)
-    return formatted
 
 
 def format_file(

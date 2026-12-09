@@ -10,8 +10,11 @@ repos:
   hooks:
   - id: format-dedent
     name: Format dedent strings
-    entry: env PYTHONPATH=src python3 -m format_dedent
-    language: system
+    entry: env PYTHONPATH=src python -m format_dedent
+    language: python
+    additional_dependencies:
+    - libcst>=1.0.1,<1.1; python_version < '3.9'
+    - libcst>=1.9; python_version >= '3.9'
     types: [python]
     args: [--write, --add-dedent]
 

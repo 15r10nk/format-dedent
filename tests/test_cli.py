@@ -64,6 +64,7 @@ def test_add_dedent_honors_line_length_and_uses_keyword_argument():
             dedent(
                 '''\
                 from textwrap import dedent
+
                 def example():
                     return dedent(text="""\\
                     1234567890123456789012345678901234567890
@@ -86,6 +87,7 @@ def test_add_dedent_honors_line_length_and_uses_keyword_argument():
             dedent(
                 '''\
                 from textwrap import dedent
+
                 def example():
                     return dedent(text="""\\
                 1234567890123456789012345678901234567890
@@ -111,6 +113,7 @@ def test_add_dedent_counts_escaped_source_width():
             dedent(
                 '''\
                 from textwrap import dedent
+
                 def example():
                     return dedent("""\\
                        aaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\\\folder
@@ -365,6 +368,7 @@ class TestAddDedentCLI:
             dedent(
                 '''\
                 from textwrap import dedent
+
                 def func():
                     text = dedent("""
                         line1

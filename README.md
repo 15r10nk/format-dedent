@@ -152,6 +152,7 @@ This is a message.
 <!-- test: add-dedent-output -->
 ```python
 from textwrap import dedent
+
 def get_message():
     message = dedent("""
         Hello World!
@@ -229,11 +230,11 @@ I would like to thank my sponsors. Without them, I would not be able to invest s
 
 ## 🧠 How It Works
 
-1. **Parse** — Uses Python's AST module to analyze source code
-2. **Find** — Locates all `dedent()` or `textwrap.dedent()` calls with string arguments
+1. **Parse** — Uses LibCST to retain comments, parentheses, and whitespace
+2. **Find** — Resolves imported `dedent()` functions, including aliases and `text=` arguments
 3. **Analyze** — Determines the appropriate indentation level based on context
 4. **Validate** — Ensures `dedent(original) == dedent(formatted)` (behavior unchanged)
-5. **Replace** — Updates the source file with formatted strings
+5. **Transform** — Changes string and call nodes directly, without calculating text offsets
 
 **The key insight:** Strings are formatted in the source to visually match their runtime output after `dedent()` processes them. This makes the code more readable without changing behavior.
 
@@ -246,6 +247,10 @@ I would like to thank my sponsors. Without them, I would not be able to invest s
 - **Quote style aware** — Maintains your choice of `"""` vs `'''`
 - **Escape handling** — Correctly handles backslashes and escape sequences
 - **Python 3.8+** — Works with modern Python versions
+
+LibCST is the formatter's runtime dependency. Python 3.8 uses LibCST 1.0.x;
+Python 3.9 and newer use LibCST 1.9 or newer. PyPy is supported, but installing
+LibCST from source requires a Rust toolchain when a compatible wheel is unavailable.
 
 **What gets formatted:**
 - ✅ Literal strings inside `textwrap.dedent()` calls
