@@ -1,13 +1,9 @@
 """CLI integration tests for format-dedent."""
 
-import subprocess
-import sys
-import tempfile
-from pathlib import Path
 from textwrap import dedent
-from typing import Dict, List, Optional
 
 from inline_snapshot import snapshot
+from testing import run_cli
 
 
 def test_add_dedent_preserves_future_imports_and_unicode():
@@ -18,85 +14,112 @@ def test_add_dedent_preserves_future_imports_and_unicode():
         '    """Describe the function.\nMore documentation.\n"""\n'
         '    café = """\\\nHello\nGoodbye\n"""\n'
         "    return café\n"
+        "check_string(example())\n"
+        "check_string(example.__doc__)\n"
+        "check_string(__doc__)\n"
     )
-    result = subprocess.run(
-        [sys.executable, "-m", "format_dedent", "--add-dedent"],
-        input=source,
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout
-    namespace = {}
-    exec(compile(result, "<formatted>", "exec", dont_inherit=True), namespace)
-    assert namespace["example"]() == "Hello\nGoodbye\n"
-    assert (
-        namespace["example"].__doc__ == "Describe the function.\nMore documentation.\n"
+    run_cli(
+        args_list=["--add-dedent"],
+        stdin_input=source,
+        expected_stdout=snapshot(
+            dedent(
+                '''\
+                """Module documentation."""
+                from __future__ import annotations
+                from textwrap import dedent
+
+                def example():
+                    """Describe the function.
+                More documentation.
+                """
+                    café = dedent("""\\
+                        Hello
+                        Goodbye
+                    """)
+                    return café
+                check_string(example())
+                check_string(example.__doc__)
+                check_string(__doc__)
+                '''
+            )
+        ),
     )
-    assert "café = dedent(" in result
 
 
 def test_add_dedent_honors_line_length_and_uses_keyword_argument():
     line = "1234567890" * 4
-    source = f'def example():\n    return """\\\n{line}\n"""\n'
-    command = [
-        sys.executable,
-        "-m",
-        "format_dedent",
+    source = (
+        f'def example():\n    return """\\\n{line}\n"""\n' "check_string(example())\n"
+    )
+    args = [
         "--add-dedent",
         "--line-length",
         "44",
         "--keyword-argument",
     ]
-    result = subprocess.run(
-        command, input=source, capture_output=True, text=True, check=True
-    ).stdout
-    assert "dedent(text=" in result
-    assert max(map(len, result.splitlines())) <= 44
-    namespace = {}
-    exec(result, namespace)
-    assert namespace["example"]() == line + "\n"
-    second = subprocess.run(
-        command, input=result, capture_output=True, text=True, check=True
+    result = run_cli(
+        args_list=args,
+        stdin_input=source,
+        expected_stdout=snapshot(
+            dedent(
+                '''\
+                from textwrap import dedent
+                def example():
+                    return dedent(text="""\\
+                    1234567890123456789012345678901234567890
+                    """)
+                check_string(example())
+                '''
+            )
+        ),
     )
-    assert second.stdout == result
+    run_cli(args_list=args, stdin_input=result, expected_stdout=result)
 
-    tightened = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "format_dedent",
+    run_cli(
+        args_list=[
             "--line-length",
             "40",
             "--keyword-argument",
         ],
-        input=result,
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout
-    assert "dedent(text=" in tightened
-    assert max(map(len, tightened.splitlines())) <= 40
-    exec(tightened, namespace)
-    assert namespace["example"]() == line + "\n"
+        stdin_input=result,
+        expected_stdout=snapshot(
+            dedent(
+                '''\
+                from textwrap import dedent
+                def example():
+                    return dedent(text="""\\
+                1234567890123456789012345678901234567890
+                    """)
+                check_string(example())
+                '''
+            )
+        ),
+    )
 
 
 def test_add_dedent_counts_escaped_source_width():
     line = "a" * 29 + r"\folder"
     source_line = line.replace("\\", "\\\\")
-    source = f'def example():\n    return """\\\n{source_line}\n"""\n'
-    result = subprocess.run(
-        [sys.executable, "-m", "format_dedent", "--add-dedent", "--line-length", "44"],
-        input=source,
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout
-    assert "return dedent(" in result
-    assert " " * 7 + source_line in result.splitlines()
-    assert max(map(len, result.splitlines())) <= 44
-    namespace = {}
-    exec(result, namespace)
-    assert namespace["example"]() == line + "\n"
+    source = (
+        f'def example():\n    return """\\\n{source_line}\n"""\n'
+        "check_string(example())\n"
+    )
+    run_cli(
+        args_list=["--add-dedent", "--line-length", "44"],
+        stdin_input=source,
+        expected_stdout=snapshot(
+            dedent(
+                '''\
+                from textwrap import dedent
+                def example():
+                    return dedent("""\\
+                       aaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\\\folder
+                    """)
+                check_string(example())
+                '''
+            )
+        ),
+    )
 
 
 # Common test strings used across multiple tests
@@ -107,17 +130,20 @@ SOURCE = dedent(
     line1
     line2
     """)
+    check_string(message)
     '''
 )
 
 EXPECTED = snapshot(
     dedent(
-        '''        from textwrap import dedent
+        '''\
+        from textwrap import dedent
 
         message = dedent("""
             line1
             line2
         """)
+        check_string(message)
         '''
     )
 )
@@ -130,102 +156,6 @@ SYNTAX_ERROR_SOURCE = dedent(
         pass
     """
 )
-
-
-def run_cli(
-    args_list: List[str],
-    files_dict: Optional[Dict[str, str]] = None,
-    expected_stdout: Optional[str] = None,
-    expected_stderr: Optional[str] = None,
-    expected_stderr_contains: Optional[str] = None,
-    changed_files_dict: Optional[Dict[str, str]] = None,
-    stdin_input: Optional[str] = None,
-    return_code: int = 0,
-) -> None:
-    """
-    Run the format-dedent CLI in a subprocess within a temporary directory.
-
-    Args:
-        args_list: Command line arguments (not including the script name)
-        files_dict: Dictionary of {filename: content} to create before running
-        expected_stdout: Expected stdout content (if None, not checked)
-        expected_stderr: Expected stderr content (if None, not checked)
-        expected_stderr_contains: Text that must occur in stderr (if provided)
-        changed_files_dict: Dictionary of {filename: expected_content} after running
-        stdin_input: Input to provide via stdin (if None, no stdin input)
-        return_code: Expected return code (default: 0)
-
-    Raises:
-        AssertionError: If outputs don't match expectations
-    """
-    files_dict = files_dict or {}
-    changed_files_dict = changed_files_dict or {}
-
-    with tempfile.TemporaryDirectory() as tmpdir:
-        tmp_path = Path(tmpdir)
-
-        # Create input files
-        for filename, content in files_dict.items():
-            file_path = tmp_path / filename
-            file_path.parent.mkdir(parents=True, exist_ok=True)
-            file_path.write_text(content)
-
-        # Find the format-dedent script
-        # Assuming we're running from the tests directory
-        main_module = (
-            Path(__file__).parent.parent / "src" / "format_dedent" / "__main__.py"
-        )
-
-        # Run the CLI
-        cmd = [sys.executable, str(main_module)] + args_list
-        result = subprocess.run(
-            cmd,
-            cwd=tmp_path,
-            capture_output=True,
-            text=True,
-            input=stdin_input,
-        )
-
-        # Check return code
-        assert result.returncode == return_code, (
-            f"Return code mismatch:\n"
-            f"Expected: {return_code}\n"
-            f"Got: {result.returncode}\n"
-            f"Stderr: {result.stderr}"
-        )
-
-        # Check stdout
-        if expected_stdout is not None:
-            assert result.stdout == expected_stdout, (
-                f"Stdout mismatch:\n"
-                f"Expected:\n{expected_stdout}\n"
-                f"Got:\n{result.stdout}"
-            )
-
-        # Check stderr
-        if expected_stderr is not None:
-            assert result.stderr == expected_stderr, (
-                f"Stderr mismatch:\n"
-                f"Expected:\n{expected_stderr}\n"
-                f"Got:\n{result.stderr}"
-            )
-
-        if expected_stderr_contains is not None:
-            assert expected_stderr_contains in result.stderr, (
-                f"Expected stderr to contain:\n{expected_stderr_contains}\n"
-                f"Got:\n{result.stderr}"
-            )
-
-        # Check changed files
-        for filename, expected_content in changed_files_dict.items():
-            file_path = tmp_path / filename
-            assert file_path.exists(), f"File {filename} was not created"
-            actual_content = file_path.read_text()
-            assert actual_content == expected_content, (
-                f"File {filename} content mismatch:\n"
-                f"Expected:\n{expected_content}\n"
-                f"Got:\n{actual_content}"
-            )
 
 
 class TestCLIBasics:
@@ -262,6 +192,7 @@ class TestCLIBasics:
                         line1
                         line2
                     """)
+                    check_string(message)
 
                     === file2.py ===
                     from textwrap import dedent
@@ -270,6 +201,7 @@ class TestCLIBasics:
                         line1
                         line2
                     """)
+                    check_string(message)
 
                     '''
                 )
@@ -308,7 +240,9 @@ class TestCLIErrors:
         run_cli(
             args_list=["nonexistent.py"],
             files_dict={},
-            expected_stderr=snapshot("Error: Path nonexistent.py does not exist\n"),
+            expected_stderr=snapshot(
+                dedent("Error: Path nonexistent.py does not exist\n")
+            ),
             return_code=1,
         )
 
@@ -318,7 +252,7 @@ class TestCLIErrors:
         run_cli(
             args_list=["test.txt"],
             files_dict={},
-            expected_stderr=snapshot("Error: Path test.txt does not exist\n"),
+            expected_stderr=snapshot(dedent("Error: Path test.txt does not exist\n")),
             return_code=1,
         )
 
