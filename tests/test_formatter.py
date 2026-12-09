@@ -5,7 +5,7 @@ from textwrap import dedent
 import pytest
 from inline_snapshot import snapshot
 
-from format_dedent.add_dedent import add_dedent
+from format_dedent.add_dedent import add_dedent, use_dedent_keyword
 from format_dedent.formatter import format_dedent_strings
 
 
@@ -1239,6 +1239,36 @@ class TestSpecialCharacters:
                 '''
             )
         )
+
+
+@pytest.mark.parametrize(
+    "binding",
+    [
+        "dd = str",
+        "from builtins import str as dd",
+        "import builtins as dd",
+        "def dd(value):\n    return value",
+        "class dd:\n    pass",
+        "def other(dd):\n    pass",
+        "def other():\n    dd = str",
+        "try:\n    pass\nexcept Exception as dd:\n    pass",
+        "for dd in []:\n    pass",
+        "from builtins import *",
+    ],
+)
+def test_avoid_shadowed_dedent_import(binding):
+    prefix = f"from textwrap import dedent as dd\n{binding}\n"
+    literal = '"""\\\nhello\nworld\n"""'
+    keyword_source = prefix + f"def example():\n    return dd({literal})\n"
+    assert use_dedent_keyword(keyword_source, "<test>") == keyword_source
+
+    add_source = prefix + f"def example():\n    return {literal}\n"
+    formatted = add_dedent(add_source)
+    if binding == "from builtins import *":
+        assert formatted == add_source
+    else:
+        assert "from textwrap import dedent\n" in formatted
+        assert "return dedent(" in formatted
 
 
 if __name__ == "__main__":
