@@ -18,7 +18,7 @@ format-dedent/
 │   ├── cli.py               # Command-line interface logic
 │   ├── formatter.py         # Core formatting functions
 │   ├── add_dedent.py        # Add dedent() calls to strings
-│   └── ast_helpers.py       # AST analysis utilities
+│   └── cst_helpers.py       # LibCST parsing, scope, and syntax analysis
 ├── tests/
 │   ├── test_formatter.py    # Core formatting tests (33 tests)
 │   ├── test_cli.py          # CLI integration tests (16 tests)
@@ -41,6 +41,7 @@ pre-commit install
 
 ### Key Dependencies
 - **Python 3.8+** - Project supports Python 3.8-3.12+
+- **LibCST** - Concrete syntax transformations; 1.0.x on Python 3.8, 1.9+ otherwise
 - **pytest** - Testing framework
 - **inline-snapshot** - Snapshot testing (use `--inline-snapshot=fix` to update)
 - **pre-commit** - Code quality hooks
@@ -74,17 +75,16 @@ pytest tests/test_readme.py::test_readme_code_examples_are_correct --inline-snap
 
 ### Core Modules
 
-#### `ast_helpers.py`
-- **Purpose:** AST analysis and node traversal
-- **Key Functions:**
-  - `find_dedent_strings(tree)` - Find all dedent() calls with string literals (uses `ast.walk()`)
-  - `add_parent_info(tree)` - Add parent references to AST nodes
-  - `find_multiline_strings(tree)` - Find strings that can be wrapped with dedent()
-  - `is_module_level_assignment(node)` - Check if string is module-level
-  - `is_in_dedent_call(node)` - Check if string is already in dedent()
-  - `is_in_fstring(node)` - Check if string is in an f-string (can't be dedented)
+#### `cst_helpers.py`
+- **Purpose:** Shared LibCST parsing and metadata analysis
+- `SourceContext` resolves parents, positions, scopes, and qualified import names.
+- `string_argument(call)` recognizes a single positional or `text=` literal.
+- `SourceContext.protected(node)` excludes docstrings, annotations, patterns,
+  formatted strings, concatenations, and direct module assignments from add mode.
+- `SourceContext.dedent_imports()` finds reusable imports without name conflicts.
 
-**Design Note:** Uses `ast.walk()` instead of visitor pattern for simplicity. Parent tracking enables context-aware decisions.
+**Design Note:** Mutate concrete syntax nodes; never calculate byte offsets or
+replace slices of source text. Preserve comments, parentheses, and line endings.
 
 #### `formatter.py`
 - **Purpose:** Format strings inside dedent() calls
@@ -92,12 +92,15 @@ pytest tests/test_readme.py::test_readme_code_examples_are_correct --inline-snap
   - `format_dedent_strings(source, filename)` - Main formatting function
   - `format_string_content(content, indent_level)` - Format individual string
   - `check_format(original, formatted)` - Validate semantic equivalence
+  - `transform_source(...)` - Single parse and transformation pass for all CLI modes
 
 **Critical:** Always validates that `dedent(original) == dedent(formatted)` to ensure behavior is preserved.
 
 #### `add_dedent.py`
 - **Purpose:** Add dedent() calls to strings where `dedent(str) == str`
 - **Function:** `add_dedent(source, filename)` - Wrap strings and add imports
+- **Implementation:** Thin wrappers around `formatter.transform_source()`;
+  LibCST's `AddImportsVisitor` inserts imports after docstrings and future imports.
 - **Use case:** Automatically add dedent() to strings that don't need dedenting yet
 
 #### `cli.py`
@@ -239,14 +242,15 @@ EOF
 printf 'line1\nline2\n'
 ```
 
-### 2. AST Parent Tracking
-Always call `add_parent_info(tree)` before checking parent relationships:
+### 2. Concrete Syntax Metadata
+Use `SourceContext` to obtain metadata for the exact module being transformed:
 ```python
-tree = ast.parse(source)
-add_parent_info(tree)  # Required!
-if is_module_level_assignment(node):
-    ...
+context = SourceContext(source, filename)
+result = context.module.visit(transformer)
 ```
+Metadata belongs to original nodes. Use those nodes for analysis and return
+updated nodes with `with_changes()`. Evaluate only string literals, never user
+code. Executing instrumented source is restricted to tests in `tests/testing.py`.
 
 ### 3. Inline Snapshots
 When tests fail due to expected output changes:
@@ -270,12 +274,12 @@ if __name__ == "__main__":
 ## Git Workflow
 
 ### Commit Message Format
-- `Fix:` - Bug fixes
-- `Feat:` - New features
-- `Docs:` - Documentation changes
-- `Refactor:` - Code refactoring
-- `Test:` - Test additions/changes
-- `Chore:` - Build/tooling changes
+- `fix:` - Bug fixes
+- `feat:` - New features
+- `docs:` - Documentation changes
+- `refactor:` - Code refactoring
+- `test:` - Test additions/changes
+- `chore:` - Build/tooling changes
 
 ### Before Committing
 1. Run `pytest` - All tests must pass
@@ -326,20 +330,19 @@ env PYTHONPATH=src python3 -m format_dedent --write file.py
 ## Module Dependencies
 
 ```
-cli.py
-  ├─→ formatter.py
-  │     └─→ ast_helpers.py
-  └─→ add_dedent.py
-        └─→ ast_helpers.py
+cli.py ─────────┐
+               ├─→ formatter.py ─→ cst_helpers.py
+add_dedent.py ──┘
 ```
 
 **Important:** Keep modules focused and avoid circular dependencies.
 
 ## Performance Considerations
 
-- **AST parsing** - Only parse once per file
-- **Parent tracking** - O(n) operation, done once
-- **String replacement** - Done in reverse order (bottom-to-top) to maintain positions
+- **CST parsing** - The CLI parses once per file for all requested modes.
+- **Metadata** - Resolve metadata once per transformation through `SourceContext`.
+- **Changes** - One transformer handles existing calls, new wrappers, and `text=`;
+  import insertion operates on the resulting module without reparsing the file.
 
 ## Future Enhancement Ideas
 

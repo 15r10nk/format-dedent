@@ -6,7 +6,7 @@ import pytest
 from inline_snapshot import snapshot
 
 from format_dedent.add_dedent import add_dedent, use_dedent_keyword
-from format_dedent.formatter import format_dedent_strings
+from format_dedent.formatter import check_format, format_dedent_strings
 
 
 def format_source(code: str) -> str:
@@ -777,6 +777,7 @@ class TestAddDedent:
             dedent(
                 '''\
                 from textwrap import dedent
+
                 x = """
                 hello
                 world
@@ -976,6 +977,7 @@ class TestAddDedent:
             dedent(
                 '''\
                 from textwrap import dedent
+
                 def func():
                     sql = dedent("""
                 SELECT *
@@ -1161,21 +1163,7 @@ class TestSpecialCharacters:
             )
         )
 
-        # Verify semantic equivalence
-        import ast
-
-        original_tree = ast.parse(source)
-        formatted_tree = ast.parse(result)
-        from format_dedent.ast_helpers import find_dedent_strings
-
-        orig_strings = find_dedent_strings(original_tree)
-        fmt_strings = find_dedent_strings(formatted_tree)
-        assert len(orig_strings) == len(fmt_strings) == 1
-
-        # The actual string values should be identical after dedent
-        from textwrap import dedent as real_dedent
-
-        assert real_dedent(orig_strings[0].value) == real_dedent(fmt_strings[0].value)
+        assert check_format(source, result) == (True, "")
 
     def test_form_feed_and_special_chars(self):
         """Form feed (\\f), vertical tab (\\v), bell (\\a) should be preserved."""
@@ -1245,6 +1233,7 @@ class TestSpecialCharacters:
     "binding",
     [
         "dd = str",
+        "del dd",
         "from builtins import str as dd",
         "import builtins as dd",
         "def dd(value):\n    return value",
@@ -1267,7 +1256,7 @@ def test_avoid_shadowed_dedent_import(binding):
     if binding == "from builtins import *":
         assert formatted == add_source
     else:
-        assert "from textwrap import dedent\n" in formatted
+        assert "from textwrap import dedent," in formatted
         assert "return dedent(" in formatted
 
 

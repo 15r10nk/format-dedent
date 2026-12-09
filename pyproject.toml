@@ -22,6 +22,8 @@ classifiers = [
   "Topic :: Software Development :: Quality Assurance"
 ]
 dependencies = [
+  "libcst>=1.0.1,<1.1; python_version < '3.9'",
+  "libcst>=1.9; python_version >= '3.9'",
 ]
 description = "Format only the literal string arguments of textwrap.dedent() calls"
 keywords = ["formatter", "textwrap", "dedent", "pre-commit"]

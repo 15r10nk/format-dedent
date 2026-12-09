@@ -1,12 +1,15 @@
 """Formatting logic for dedent strings."""
 
 import ast
-import io
 import textwrap
-import tokenize
-from typing import Optional, Tuple
+from typing import List, Optional, Tuple
 
-from .ast_helpers import find_dedent_strings
+import libcst as cst
+from libcst.codemod import CodemodContext
+from libcst.codemod.visitors import AddImportsVisitor
+from libcst.helpers import get_full_name_for_node
+
+from .cst_helpers import SourceContext, string_argument
 
 
 def format_string_content(content: str, indent_level: int = 0) -> str:
@@ -94,229 +97,208 @@ def _escape_string_content(content: str, quote: str) -> str:
     return escaped_content
 
 
-def check_format(
-    original_code: str, formatted_code: str, filename: str = "<string>"
-) -> Tuple[bool, str]:
-    """
-    Check that formatting doesn't change the semantics of dedent strings.
+def _format_literal(
+    node: cst.SimpleString, context: SourceContext, line_length: Optional[int]
+) -> cst.SimpleString:
+    if node.prefix:
+        return node
+    original_content = node.evaluated_value
+    if not isinstance(original_content, str):
+        return node
+    quote = node.quote
+    position = context.positions[node].start
+    line = context.lines[position.line - 1]
+    first_non_space = len(line) - len(line.lstrip())
+    content_indent = (
+        position.column if position.column == first_non_space else first_non_space + 4
+    )
+    has_backslash = node.value[len(quote) :].startswith("\\")
+    if line_length is not None:
+        content_lines = _escape_string_content(
+            textwrap.dedent(original_content), quote
+        ).split("\n")
+        if not original_content.endswith("\n"):
+            content_lines[-1] += quote + ","
+        widest = max(map(len, content_lines))
+        content_indent = min(content_indent, max(0, line_length - widest))
+        has_backslash = not original_content.startswith("\n")
 
-    Verifies that dedent(original_string) == dedent(formatted_string) for all
-    dedent() calls in the code.
-
-    Args:
-        original_code: The original source code
-        formatted_code: The formatted source code
-        filename: Optional filename for error messages
-
-    Returns:
-        Tuple of (success: bool, error_message: str)
-        If success is True, error_message is empty.
-        If success is False, error_message contains details about the mismatch.
-    """
-    # Parse both versions
+    escaped = _escape_string_content(
+        format_string_content(original_content, content_indent), quote
+    )
+    opening = quote + "\\\n" if has_backslash else quote
+    if escaped.endswith("\n"):
+        literal = f"{opening}{escaped[:-1]}\n{' ' * first_non_space}{quote}"
+    else:
+        literal = f"{opening}{escaped}{quote}"
     try:
-        original_tree = ast.parse(original_code)
-        formatted_tree = ast.parse(formatted_code)
-    except SyntaxError as e:
-        return False, f"Syntax error during validation: {e}"
+        value = ast.literal_eval(literal)
+    except (SyntaxError, ValueError):
+        return node
+    if textwrap.dedent(value) != textwrap.dedent(original_content):
+        return node
+    literal = literal.replace("\n", context.module.default_newline)
+    return node.with_changes(value=literal)
 
-    # Find dedent strings in both
-    original_strings = find_dedent_strings(original_tree)
-    formatted_strings = find_dedent_strings(formatted_tree)
 
-    # Should have the same number of dedent calls
-    if len(original_strings) != len(formatted_strings):
-        return False, (
-            f"Number of dedent() calls changed: "
-            f"original={len(original_strings)}, formatted={len(formatted_strings)}"
+class _DedentTransformer(cst.CSTTransformer):
+    def __init__(
+        self,
+        context: SourceContext,
+        *,
+        add: bool,
+        format_strings: bool,
+        keyword: bool,
+        line_length: Optional[int],
+    ) -> None:
+        self.context = context
+        self.format_strings = format_strings
+        self.keyword = keyword
+        self.line_length = line_length
+        imports = list(context.dedent_imports()) if add or keyword else []
+        self.callable, self.import_end = (
+            imports[0] if imports else (cst.Name("dedent"), 0)
+        )
+        self.safe_imports = {
+            get_full_name_for_node(expression): end for expression, end in imports
+        }
+        self.needs_import = not imports
+        self.can_add = add and (bool(imports) or not context.name_used("dedent"))
+        self.added = False
+        self.changed = False
+
+    @staticmethod
+    def _keyword_arg(arg: cst.Arg) -> cst.Arg:
+        return arg.with_changes(
+            keyword=cst.Name("text"),
+            equal=cst.AssignEqual(
+                whitespace_before=cst.SimpleWhitespace(""),
+                whitespace_after=cst.SimpleWhitespace(""),
+            ),
         )
 
-    # Compare each pair of dedent strings
-    for i, (orig_node, fmt_node) in enumerate(zip(original_strings, formatted_strings)):
-        assert isinstance(orig_node.value, str)
-        assert isinstance(fmt_node.value, str)
-        orig_dedented = textwrap.dedent(orig_node.value)
-        fmt_dedented = textwrap.dedent(fmt_node.value)
+    def leave_SimpleString(
+        self, original_node: cst.SimpleString, updated_node: cst.SimpleString
+    ) -> cst.BaseExpression:
+        if (
+            not self.can_add
+            or original_node.prefix
+            or len(original_node.quote) != 3
+            or not any(char in original_node.value for char in "\r\n")
+            or self.context.positions[original_node].start.line <= self.import_end
+            or self.context.protected(original_node)
+        ):
+            return updated_node
+        value = original_node.evaluated_value
+        if not isinstance(value, str) or textwrap.dedent(value) != value:
+            return updated_node
+        literal = (
+            _format_literal(original_node, self.context, self.line_length)
+            if self.format_strings
+            else updated_node
+        )
+        arg = cst.Arg(literal.with_changes(lpar=[], rpar=[]))
+        if self.keyword:
+            arg = self._keyword_arg(arg)
+        self.added = self.changed = True
+        return cst.Call(
+            func=self.callable,
+            args=[arg],
+            lpar=updated_node.lpar,
+            rpar=updated_node.rpar,
+        )
 
-        if orig_dedented != fmt_dedented:
-            # Create detailed error message
-            error_lines = [
-                f"\nValidation failed for dedent() call #{i + 1} at {filename}:{orig_node.lineno}:{orig_node.col_offset}",
-                "\n--- Original string (repr) ---",
-                repr(orig_node.value),
-                "\n--- After dedent(original) ---",
-                repr(orig_dedented),
-                "\n--- Formatted string (repr) ---",
-                repr(fmt_node.value),
-                "\n--- After dedent(formatted) ---",
-                repr(fmt_dedented),
-                "\n--- Difference ---",
-            ]
+    def leave_Call(self, original_node: cst.Call, updated_node: cst.Call) -> cst.Call:
+        arg = string_argument(original_node)
+        if arg is None or not self.context.is_call(original_node, {"textwrap.dedent"}):
+            return updated_node
+        assert isinstance(arg.value, cst.SimpleString)
+        updated_arg = updated_node.args[0]
+        if self.format_strings:
+            literal = _format_literal(arg.value, self.context, self.line_length)
+            self.changed |= literal.value != arg.value.value
+            updated_arg = updated_arg.with_changes(value=literal)
+        import_end = self.safe_imports.get(get_full_name_for_node(original_node.func))
+        if (
+            self.keyword
+            and arg.keyword is None
+            and import_end is not None
+            and self.context.positions[original_node].start.line > import_end
+            and any(char in arg.value.value for char in "\r\n")
+        ):
+            updated_arg = self._keyword_arg(updated_arg)
+            self.changed = True
+        return updated_node.with_changes(args=[updated_arg])
 
-            # Show character-by-character difference for the first mismatch
-            min_len = min(len(orig_dedented), len(fmt_dedented))
-            for j in range(min_len):
-                if orig_dedented[j] != fmt_dedented[j]:
-                    error_lines.append(
-                        f"First difference at position {j}: "
-                        f"original={repr(orig_dedented[j])} vs formatted={repr(fmt_dedented[j])}"
-                    )
-                    break
 
-            if len(orig_dedented) != len(fmt_dedented):
-                error_lines.append(
-                    f"Length difference: original={len(orig_dedented)}, formatted={len(fmt_dedented)}"
-                )
-
-            return False, "\n".join(error_lines)
-
-    return True, ""
+def transform_source(
+    source: str,
+    filename: str = "<string>",
+    *,
+    add: bool = False,
+    format_strings: bool = True,
+    keyword: bool = False,
+    line_length: Optional[int] = None,
+) -> str:
+    """Apply requested transformations in one pass over a concrete syntax tree."""
+    context = SourceContext(source, filename)
+    transformer = _DedentTransformer(
+        context,
+        add=add,
+        format_strings=format_strings,
+        keyword=keyword,
+        line_length=line_length,
+    )
+    module = context.module.visit(transformer)
+    if not transformer.changed:
+        return source
+    if transformer.added and transformer.needs_import:
+        imports = CodemodContext()
+        AddImportsVisitor.add_needed_import(imports, "textwrap", "dedent")
+        module = module.visit(AddImportsVisitor(imports))
+    result = module.code
+    if transformer.added:
+        try:
+            compile(result, filename, "exec", dont_inherit=True)
+        except SyntaxError:
+            return source
+    return result
 
 
 def format_dedent_strings(
     source: str, filename: str = "<string>", *, line_length: Optional[int] = None
 ) -> str:
-    """
-    Format only the literal string arguments of textwrap.dedent() calls.
+    """Format literal arguments of imported dedent calls, preserving other syntax."""
+    return transform_source(source, filename, line_length=line_length)
 
-    Args:
-        source: Python source code as a string
-        filename: Optional filename for error messages (default: "<string>")
 
-    Returns:
-        The formatted source code
-    """
-    source_lines = io.StringIO(source).readlines()
+class _DedentValues(cst.CSTVisitor):
+    def __init__(self, context: SourceContext) -> None:
+        self.context = context
+        self.values: List[str] = []
 
-    # Parse the AST
+    def visit_Call(self, node: cst.Call) -> None:
+        arg = string_argument(node)
+        if arg is not None and self.context.is_call(node, {"textwrap.dedent"}):
+            assert isinstance(arg.value, cst.SimpleString)
+            value = arg.value.evaluated_value
+            if isinstance(value, str):
+                self.values.append(textwrap.dedent(value))
+
+
+def check_format(
+    original_code: str, formatted_code: str, filename: str = "<string>"
+) -> Tuple[bool, str]:
+    """Compare dedented literal values using resolved imports and concrete syntax."""
+    values = []
     try:
-        tree = ast.parse(source, filename=filename)
-    except SyntaxError as e:
-        raise SyntaxError(f"Error parsing {filename}: {e}") from e
-
-    # Find dedent strings
-    dedent_strings_list = find_dedent_strings(tree)
-
-    if not dedent_strings_list:
-        return source
-
-    # Sort by position (reverse order so we can replace from bottom to top)
-    dedent_strings = sorted(
-        dedent_strings_list,
-        key=lambda node: (node.lineno, node.col_offset),
-        reverse=True,
-    )
-
-    # Pre-calculate cumulative line positions for O(n) lookups instead of O(n²)
-    line_positions = [0]
-    for line in source_lines:
-        line_positions.append(line_positions[-1] + len(line.encode("utf-8")))
-
-    # Convert source to list of characters for easier manipulation
-    source_chars = list(source.encode("utf-8"))
-
-    # Replace each dedent string
-    for node in dedent_strings:
-        lineno = node.lineno
-        col_offset = node.col_offset
-        end_lineno = node.end_lineno
-        end_col_offset = node.end_col_offset
-        assert end_lineno is not None
-        assert end_col_offset is not None
-        opening_quote_col = node.col_offset
-        # Convert to 0-based indexing
-        start_line = lineno - 1
-        end_line = end_lineno - 1
-
-        # Calculate actual position in source using pre-calculated positions
-        start_pos = line_positions[start_line] + col_offset
-        end_pos = line_positions[end_line] + end_col_offset
-
-        # Extract the original string literal (including quotes)
-        original_literal = bytes(source_chars[start_pos:end_pos]).decode("utf-8")
-
-        # Determine quote style
-        if original_literal.startswith('"""') or original_literal.startswith("'''"):
-            quote = original_literal[:3]
-            quote_len = 3
-        elif original_literal.startswith('"') or original_literal.startswith("'"):
-            quote = original_literal[0]
-            quote_len = 1
-        else:
-            continue  # Skip if we can't determine quote style
-
-        tokens = tokenize.generate_tokens(io.StringIO(f"({original_literal})").readline)
-        if sum(token.type == tokenize.STRING for token in tokens) != 1:
-            continue
-
-        # Check if there's a backslash after the opening quotes (line continuation)
-        has_backslash = original_literal[quote_len : quote_len + 1] == "\\"
-
-        original_content = str(node.value)
-
-        # Determine the correct indentation for the content
-        # Get the line where the opening quote is
-        quote_line = source_lines[start_line].rstrip("\n\r")
-        first_non_space = len(quote_line) - len(quote_line.lstrip())
-
-        # Check if the opening quote is at the start of the line (possibly with leading whitespace)
-        if opening_quote_col == first_non_space:
-            # Quote is at the start of the line, use its indentation
-            content_indent = opening_quote_col
-        else:
-            # Quote is after other code on the line, use line indentation + 4
-            content_indent = first_non_space + 4
-
-        if line_length is not None:
-            unindented_content = textwrap.dedent(original_content)
-            content_lines = _escape_string_content(unindented_content, quote).split(
-                "\n"
-            )
-            if not original_content.endswith("\n"):
-                # Keep room for the closing delimiter and a following comma.
-                content_lines[-1] += quote + ","
-            widest = max(map(len, content_lines))
-            content_indent = min(content_indent, max(0, line_length - widest))
-            has_backslash = not original_content.startswith("\n")
-
-        # Format the content with proper indentation
-        formatted_content = format_string_content(original_content, content_indent)
-
-        escaped_content = _escape_string_content(formatted_content, quote)
-
-        # Reconstruct the string literal
-        # If there was a backslash after the opening quote, we need to add newline after it
-        if has_backslash:
-            # Backslash continuation: add newline after backslash
-            opening = f"{quote}\\\n"
-        else:
-            opening = quote
-
-        # Add proper indentation to the closing quote if the content ends with a newline
-        if escaped_content.endswith("\n"):
-            # Remove the trailing newline and add closing quote at the line's indentation
-            formatted_literal = (
-                f"{opening}{escaped_content[:-1]}\n{' ' * first_non_space}{quote}"
-            )
-        else:
-            formatted_literal = f"{opening}{escaped_content}{quote}"
-
-        try:
-            formatted_value = ast.literal_eval(formatted_literal)
-        except (SyntaxError, ValueError):
-            continue
-        if textwrap.dedent(formatted_value) != textwrap.dedent(original_content):
-            continue
-
-        # Replace in source
-        source_chars[start_pos:end_pos] = formatted_literal.encode("utf-8")
-
-    # Convert back to string
-    formatted_source = bytes(source_chars).decode("utf-8")
-
-    # Verify that formatting preserves semantics
-    success, error_msg = check_format(source, formatted_source, filename)
-    if not success:
-        raise RuntimeError(f"Formatting validation failed for {filename}:\n{error_msg}")
-
-    return formatted_source
+        for source in (original_code, formatted_code):
+            context = SourceContext(source, filename)
+            collector = _DedentValues(context)
+            context.module.visit(collector)
+            values.append(collector.values)
+    except SyntaxError as error:
+        return False, f"Syntax error during validation: {error}"
+    if values[0] != values[1]:
+        return False, f"Dedented string values changed in {filename}: {values!r}"
+    return True, ""
