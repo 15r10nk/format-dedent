@@ -2,29 +2,48 @@
 
 import ast
 import io
-import symtable
 import textwrap
 import tokenize
 
 from .ast_helpers import find_multiline_strings
 
 
-def bound_in_children(table, name):
-    for child in table.get_children():
-        for symbol in child.get_symbols():
-            if symbol.get_name() == name and (
-                symbol.is_assigned() or symbol.is_imported() or symbol.is_parameter()
+def name_is_bound(tree, name, ignored_alias=None):
+    """Conservatively detect bindings in any scope, except the reused import."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            if node.id == name:
+                return True
+        elif isinstance(node, ast.arg) and node.arg == name:
+            return True
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            if node.name == name:
+                return True
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            for alias in node.names:
+                if alias is ignored_alias:
+                    continue
+                bound_name = alias.asname or (
+                    alias.name.partition(".")[0]
+                    if isinstance(node, ast.Import)
+                    else alias.name
+                )
+                if bound_name in {name, "*"}:
+                    return True
+        elif isinstance(node, ast.ExceptHandler) and node.name == name:
+            return True
+        elif type(node).__name__ in {"MatchAs", "MatchStar", "MatchMapping"}:
+            if (
+                getattr(node, "name", None) == name
+                or getattr(node, "rest", None) == name
             ):
                 return True
-        if bound_in_children(child, name):
-            return True
     return False
 
 
 def use_dedent_keyword(source: str, filename: str) -> str:
     """Use the parameter name for literal arguments of imported dedent calls."""
     tree = ast.parse(source, filename=filename)
-    symbols = symtable.symtable(source, filename, "exec")
     names = {}
     for statement in tree.body:
         if (
@@ -34,7 +53,7 @@ def use_dedent_keyword(source: str, filename: str) -> str:
         ):
             names.update(
                 {
-                    (alias.asname or alias.name): statement.end_lineno
+                    (alias.asname or alias.name): (statement.end_lineno, alias)
                     for alias in statement.names
                     if alias.name == "dedent"
                 }
@@ -42,18 +61,19 @@ def use_dedent_keyword(source: str, filename: str) -> str:
         elif isinstance(statement, ast.Import):
             names.update(
                 {
-                    f"{alias.asname or alias.name}.dedent": statement.end_lineno
+                    f"{alias.asname or alias.name}.dedent": (
+                        statement.end_lineno,
+                        alias,
+                    )
                     for alias in statement.names
                     if alias.name == "textwrap"
                 }
             )
 
     safe_names = {}
-    for callable_name, import_end in names.items():
+    for callable_name, (import_end, imported_alias) in names.items():
         name = callable_name.partition(".")[0]
-        if not symbols.lookup(name).is_assigned() and not bound_in_children(
-            symbols, name
-        ):
+        if not name_is_bound(tree, name, imported_alias):
             safe_names[callable_name] = import_end
     if not safe_names:
         return source
@@ -137,7 +157,6 @@ def add_dedent(source: str, filename: str = "<string>") -> str:
         return source
 
     dedent_callable = None
-    symbols = symtable.symtable(source, filename, "exec")
     for import_node in tree.body:
         if (
             isinstance(import_node, ast.ImportFrom)
@@ -155,9 +174,7 @@ def add_dedent(source: str, filename: str = "<string>") -> str:
                     break
         if dedent_callable is not None:
             name = dedent_callable.partition(".")[0]
-            if not symbols.lookup(name).is_assigned() and not bound_in_children(
-                symbols, name
-            ):
+            if not name_is_bound(tree, name, alias):
                 import_end = import_node.end_lineno
                 break
             dedent_callable = None
@@ -165,11 +182,10 @@ def add_dedent(source: str, filename: str = "<string>") -> str:
     needs_dedent_import = dedent_callable is None
     if needs_dedent_import:
         dedent_callable = "dedent"
-        if any(
-            symbol.get_name() == dedent_callable for symbol in symbols.get_symbols()
+        if name_is_bound(tree, dedent_callable) or any(
+            isinstance(node, ast.Name) and node.id == dedent_callable
+            for node in ast.walk(tree)
         ):
-            return source
-        if bound_in_children(symbols, dedent_callable):
             return source
     else:
         assert import_end is not None

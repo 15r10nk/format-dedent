@@ -7,6 +7,8 @@
 
 ### Fixed
 
+- Keep PyPy support by checking name conflicts with the AST instead of the
+  CPython-only `symtable` module.
 - Preserve docstrings and place new imports after `__future__` imports when
   adding `dedent()` calls.
 - Handle UTF-8 source positions correctly and respect Python source encoding
