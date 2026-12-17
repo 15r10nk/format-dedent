@@ -1,5 +1,5 @@
 name: General Setup
-description: checkout & setup python
+description: Set up uv and install Python
 inputs:
   python-version:  # id of input
     description: the python version to use
