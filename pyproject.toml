@@ -2,6 +2,9 @@
 build-backend = "hatchling.build"
 requires = ["hatchling"]
 
+[tool.hatch.build.targets.wheel]
+packages = ["src/format_dedent"]
+
 [project]
 authors = [
   {name = "Frank Hoffmann", email = "15r10nk@polarbit.de"}
@@ -86,6 +89,7 @@ tests = ["tests", "*/format-dedent/tests"]
 exclude_lines = ["pragma: no cover", "assert False", "raise NotImplemented", "\\.\\.\\."]
 
 [tool.coverage.run]
+source = ["format_dedent"]
 branch = true
 data_file = "$TOP/.coverage"
 omit = [
