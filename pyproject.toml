@@ -94,6 +94,13 @@ omit = [
 parallel = true
 source_pkgs = ["format_dedent"]
 
+# Use 2.4 until the Copier template updates the PyPI publishing action.
+[tool.hatch.build.targets.sdist]
+core-metadata-version = "2.4"
+
+[tool.hatch.build.targets.wheel]
+core-metadata-version = "2.4"
+
 [tool.hatch.envs.default]
 scripts.test = "pytest {args:tests}"
 dependencies = [
